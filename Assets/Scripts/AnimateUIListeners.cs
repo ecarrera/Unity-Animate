@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
-using MyBox;
+using EC.Internal;
 using System.Linq;
 
 namespace EC
