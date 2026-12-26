@@ -21,6 +21,8 @@ namespace EC {
         public AnimationStateParameterType parameterType;
         [ConditionalField("parameterType", AnimationStateParameterType.Vector2)] public Vector2 vect2;
         [ConditionalField("parameterType", AnimationStateParameterType.Vector3)] public Vector3 vect3;
+        [Tooltip("For angles like eulerAngles: turn the short way round (350 to 10 turns 20 degrees, not 340). Leave it off for full spins.")]
+        [ConditionalField("parameterType", AnimationStateParameterType.Vector3)] public bool shortestRotation;
         [ConditionalField("parameterType", AnimationStateParameterType.Color)] public Color color;
         [ConditionalField("parameterType", AnimationStateParameterType.Integer)] public int integerNum;
         [ConditionalField("parameterType", AnimationStateParameterType.Float)] public float floatNum;
@@ -35,7 +37,6 @@ namespace EC {
 	{
 		public AnimationState[] states;
         AnimationState[] initialStates;
-        List<IEnumerator> runningAnimations = new List<IEnumerator>();
 
         public bool advanced;
         [ConditionalField("advanced", true)] public LERP_TYPE resetLerpType = LERP_TYPE.LINEAR;
@@ -51,24 +52,23 @@ namespace EC {
         /// </summary>
         void GetInitialComponentStates()
         {
-            List<string> addedInitialStates = new List<string>() { };
+            // Unique states: Component+Property
+            HashSet<(Component, string)> addedInitialStates = new HashSet<(Component, string)>();
 
             initialStates = new AnimationState[states.Length];
             for (int i = 0; i < initialStates.Length; i++)
             {
-                int instanceId = states[i].linkedAnimation ? states[i].linkedGameObject.GetInstanceID() : GetInstanceID();
+                Component component = GetStateComponent(states[i], i);
 
-                // Add unique states: instanceId+Component+Property
-
-                if (!addedInitialStates.Contains(instanceId + states[i].componentType + states[i].propertyName))
+                if (component != null && addedInitialStates.Add((component, states[i].propertyName)))
                 {
                     initialStates[i] = new AnimationState();
                     initialStates[i].componentType = states[i].componentType;
                     initialStates[i].propertyName = states[i].propertyName;
                     initialStates[i].parameterType = states[i].parameterType;
+                    initialStates[i].shortestRotation = states[i].shortestRotation;
                     initialStates[i].linkedAnimation = states[i].linkedAnimation;
                     initialStates[i].linkedGameObject = states[i].linkedGameObject;
-                    Component component = initialStates[i].linkedAnimation ? initialStates[i].linkedGameObject.GetComponent(initialStates[i].componentType) : gameObject.GetComponent(initialStates[i].componentType);
 
                     switch (initialStates[i].parameterType)
                     {
@@ -88,10 +88,57 @@ namespace EC {
                             initialStates[i].floatNum = GetPropertyValue<float>(component, initialStates[i].propertyName);
                             break;
                     }
-
-                    addedInitialStates.Add(instanceId + states[i].componentType + states[i].propertyName);
                 }
             }
+        }
+
+        /// <summary>
+        /// Returns the component a state animates, or null after logging what is wrong with the state
+        /// </summary>
+        Component GetStateComponent(AnimationState state, int stateIndex)
+        {
+            GameObject target = state.linkedAnimation ? state.linkedGameObject : gameObject;
+            Component component = target != null ? target.GetComponent(state.componentType) : null;
+            PropertyInfo property = component != null ? component.GetType().GetProperty(state.propertyName) : null;
+            string problem = null;
+
+            if (target == null)
+                problem = "Linked Animation is enabled but its Linked GameObject is missing.";
+            else if (component == null)
+                problem = "\"" + target.name + "\" has no component \"" + state.componentType + "\".";
+            else if (property == null || !property.CanWrite)
+                problem = "\"" + state.componentType + "\" has no writable property \"" + state.propertyName + "\".";
+            else if (GetParameterType(property.PropertyType) == null)
+                problem = "\"" + state.propertyName + "\" is a " + property.PropertyType.Name + ", which is not one of the supported types.";
+            else if (GetParameterType(property.PropertyType) != state.parameterType)
+                problem = "\"" + state.propertyName + "\" needs the Parameter Type " + GetParameterType(property.PropertyType) + ", not " + state.parameterType + ".";
+
+            if (problem == null)
+                return component;
+
+            Debug.LogError("Animation state " + stateIndex + " of \"" + name + "\" can't run: " + problem, this);
+            return null;
+        }
+
+        /// <summary>
+        /// Returns the parameter type that animates a property of this type, or null if there is none
+        /// </summary>
+        static AnimationStateParameterType? GetParameterType(System.Type propertyType)
+        {
+            if (propertyType == typeof(Vector2))
+                return AnimationStateParameterType.Vector2;
+            if (propertyType == typeof(Vector3))
+                return AnimationStateParameterType.Vector3;
+            if (propertyType == typeof(Color))
+                return AnimationStateParameterType.Color;
+            if (propertyType == typeof(float))
+                return AnimationStateParameterType.Float;
+
+            // Enums are integers too
+            if (propertyType == typeof(int) || (propertyType.IsEnum && System.Enum.GetUnderlyingType(propertyType) == typeof(int)))
+                return AnimationStateParameterType.Integer;
+
+            return null;
         }
 
         /// <summary>
@@ -123,11 +170,8 @@ namespace EC {
         /// </summary>
         void StopRunningAnimations()
         {
-            for (int i = 0; i < runningAnimations.Count; i++)
-                if (runningAnimations[i] != null)
-                    StopCoroutine(runningAnimations[i]);
-
-            runningAnimations.Clear();
+            // Animations are the only coroutines this component runs
+            StopAllCoroutines();
         }
 
         /// <summary>
@@ -137,13 +181,17 @@ namespace EC {
         {
             StopRunningAnimations();
 
+            // Unity also calls Reset() in the Editor when the component is added, before Start has stored the initial states
+            if (initialStates == null)
+                return;
+
             for (int i=0; i<initialStates.Length; i++)
             {
                 AnimationState state = initialStates[i];
 
                 if (state != null)
                 {
-                    Component component = state.linkedAnimation ? state.linkedGameObject.GetComponent(state.componentType) : gameObject.GetComponent(state.componentType);
+                    Component component = GetStateComponent(state, i);
 
                     if (component != null)
                     {
@@ -154,7 +202,7 @@ namespace EC {
                                 anim = StartAnimation(component, state.propertyName, state.vect2, resetDuration, resetLerpType, state.actionOnEnd);
                                 break;
                             case AnimationStateParameterType.Vector3:
-                                anim = StartAnimation(component, state.propertyName, state.vect3, resetDuration, resetLerpType, state.actionOnEnd);
+                                anim = StartAnimation(component, state.propertyName, state.vect3, state.shortestRotation, resetDuration, resetLerpType, state.actionOnEnd);
                                 break;
                             case AnimationStateParameterType.Color:
                                 anim = StartAnimation(component, state.propertyName, state.color, resetDuration, resetLerpType, state.actionOnEnd);
@@ -168,10 +216,7 @@ namespace EC {
                         }
 
                         if (anim != null)
-                        {
-                            runningAnimations.Add(anim);
                             StartCoroutine(anim);
-                        }
                     }
                 }
             }
@@ -184,7 +229,7 @@ namespace EC {
         public void AnimateState(int stateIndex)
         {
             AnimationState state = states[stateIndex];
-            Component component = state.linkedAnimation ? state.linkedGameObject.GetComponent(state.componentType) : gameObject.GetComponent(state.componentType);
+            Component component = GetStateComponent(state, stateIndex);
 
             if (component != null)
             {
@@ -195,7 +240,7 @@ namespace EC {
                         anim = StartAnimation(component, state.propertyName, state.vect2, state.duration, state.lerpType, state.actionOnEnd);
                         break;
                     case AnimationStateParameterType.Vector3:
-                        anim = StartAnimation(component, state.propertyName, state.vect3, state.duration, state.lerpType, state.actionOnEnd);
+                        anim = StartAnimation(component, state.propertyName, state.vect3, state.shortestRotation, state.duration, state.lerpType, state.actionOnEnd);
                         break;
                     case AnimationStateParameterType.Color:
                         anim = StartAnimation(component, state.propertyName, state.color, state.duration, state.lerpType, state.actionOnEnd);
@@ -209,13 +254,17 @@ namespace EC {
                 }
 
                 if (anim != null)
-                {
-                    runningAnimations.Add(anim);
                     StartCoroutine(anim);
-                }
             }
-            else
-                Debug.LogError("Component: " + state.componentType + " is null");
+        }
+
+        /// <summary>
+        /// Returns the progress (0 to 1) of an animation after the current frame.
+        /// It never goes over 1, where some curves turn back towards the start.
+        /// </summary>
+        static float NextProgress(float progress, float duration)
+        {
+            return duration > 0 ? Mathf.Min(progress + Time.deltaTime / duration, 1f) : 1f;
         }
 
         /// <summary>
@@ -230,7 +279,7 @@ namespace EC {
 
             while (interpolator < 1)
             {
-                interpolator += Time.deltaTime/duration;
+                interpolator = NextProgress(interpolator, duration);
                 curve = LerpUtils.Lerp(interpolator, lerpType);
                 SetProperty(component, propertyName, Vector2.Lerp(initialValue, endValue, curve));
                 yield return null;
@@ -246,15 +295,19 @@ namespace EC {
         /// Starts an animation state: Vector3
         /// </summary>
         /// <returns></returns>
-        IEnumerator StartAnimation(Component component, string propertyName, Vector3 endValue, float duration, LERP_TYPE lerpType, UnityEngine.Events.UnityEvent actionOnEnd)
+        IEnumerator StartAnimation(Component component, string propertyName, Vector3 endValue, bool shortestRotation, float duration, LERP_TYPE lerpType, UnityEngine.Events.UnityEvent actionOnEnd)
         {
             float interpolator = 0;
             Vector3 initialValue = GetPropertyValue<Vector3>(component, propertyName);
             float curve;
 
+            // Start from the equivalent angles that are closest to the end value
+            if (shortestRotation)
+                initialValue = endValue - new Vector3(Mathf.DeltaAngle(initialValue.x, endValue.x), Mathf.DeltaAngle(initialValue.y, endValue.y), Mathf.DeltaAngle(initialValue.z, endValue.z));
+
             while (interpolator < 1)
             {
-                interpolator += Time.deltaTime / duration;
+                interpolator = NextProgress(interpolator, duration);
                 curve = LerpUtils.Lerp(interpolator, lerpType);
                 SetProperty(component, propertyName, Vector3.Lerp(initialValue, endValue, curve));
                 yield return null;
@@ -278,7 +331,7 @@ namespace EC {
 
             while (interpolator < 1)
             {
-                interpolator += Time.deltaTime / duration;
+                interpolator = NextProgress(interpolator, duration);
                 curve = LerpUtils.Lerp(interpolator, lerpType);
                 SetProperty(component, propertyName, Color.Lerp(initialValue, endValue, curve));
                 yield return null;
@@ -302,7 +355,7 @@ namespace EC {
 
             while (interpolator < 1)
             {
-                interpolator += Time.deltaTime / duration;
+                interpolator = NextProgress(interpolator, duration);
                 curve = LerpUtils.Lerp(interpolator, lerpType);
                 SetProperty(component, propertyName, (int)Mathf.Lerp(initialValue, endValue, curve));
                 yield return null;
@@ -326,7 +379,7 @@ namespace EC {
 
             while (interpolator < 1)
             {
-                interpolator += Time.deltaTime / duration;
+                interpolator = NextProgress(interpolator, duration);
                 curve = LerpUtils.Lerp(interpolator, lerpType);
                 SetProperty(component, propertyName, Mathf.Lerp(initialValue, endValue, curve));
                 yield return null;

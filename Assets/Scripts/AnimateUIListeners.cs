@@ -17,7 +17,7 @@ namespace EC
         int[] pointerEnterStates;
 
         public bool pointerExit;
-        [ConditionalField("pointerEnter", true)] public AnimateEventListener pointerExitAnims;
+        [ConditionalField("pointerExit", true)] public AnimateEventListener pointerExitAnims;
         int[] pointerExitStates;
 
         public void Start()
@@ -25,10 +25,18 @@ namespace EC
             animate = GetComponent<EC.Animate>();
 
             if (pointerEnter && !pointerEnterAnims.resetStates)
-                pointerEnterStates = pointerEnterAnims.csvStateIndexes.Split(',').Select(s => { return int.Parse(s); }).ToArray();
+                pointerEnterStates = ParseStateIndexes(pointerEnterAnims.csvStateIndexes);
 
             if (pointerExit && !pointerExitAnims.resetStates)
-                pointerExitStates = pointerExitAnims.csvStateIndexes.Split(',').Select(s => { return int.Parse(s); }).ToArray();
+                pointerExitStates = ParseStateIndexes(pointerExitAnims.csvStateIndexes);
+        }
+
+        /// <summary>
+        /// Converts "0, 2, 3" to its state indexes, ignoring empty entries
+        /// </summary>
+        static int[] ParseStateIndexes(string csv)
+        {
+            return csv.Split(',').Where(s => s.Trim().Length > 0).Select(s => int.Parse(s)).ToArray();
         }
 
         public void OnPointerEnter(PointerEventData eventData)

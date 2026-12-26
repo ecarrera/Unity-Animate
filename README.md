@@ -113,6 +113,10 @@ The animation state needs:
 
   
 
+10. **Shortest rotation** (optional, Vector3 only): when animating angles such as *eulerAngles*, turns the short way round (350 to 10 turns 20 degrees instead of 340). Leave it off to spin full turns.
+
+  
+
   
 
 ![Animate Component](https://drive.google.com/uc?export=view&id=1aLN4Qqq5zj2rhfQPVCeruDU9rWadZF-Q)
